@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Grok 4 Fast Chatbot</title>
+  <style>
+    :root { --bg:#0b0f14; --panel:#111826; --soft:#1b2433; --text:#e8eef8; --muted:#9fb0c6; --primary:#6ca1ff; }
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial}
+    a{color:var(--primary)}
+    .app{display:flex;flex-direction:column;height:100dvh}
+    .top{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--panel);border-bottom:1px solid #223}
+    .roles{display:flex;gap:10px;overflow:auto;padding:6px 0}
+    .role{display:flex;align-items:center;gap:8px;background:var(--soft);padding:6px 10px;border-radius:999px;cursor:pointer;opacity:.85;border:1px solid #263247}
+    .role.active{outline:2px solid var(--primary);opacity:1}
+    .role img{width:24px;height:24px;border-radius:50%;object-fit:cover}
+    .grow{flex:1}
+    .admin-btn{background:#192333;border:1px solid #2a3b57;color:#cfe2ff;border-radius:6px;padding:6px 10px;cursor:pointer}
+
+    .main{flex:1;display:flex;flex-direction:column;max-width:980px;margin:0 auto;width:100%}
+    .msgs{flex:1;overflow:auto;padding:16px}
+    .bubble{max-width:80%;margin:8px 0;padding:10px 12px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word}
+    .user{align-self:flex-end;background:#24425f;border:1px solid #2e5375}
+    .assistant{align-self:flex-start;background:#1d2a3d;border:1px solid #2a3b57}
+    .bubble .media{margin-top:8px}
+    .bubble img{max-width:100%;height:auto;border-radius:8px}
+    .bubble video,.bubble audio{width:100%;margin-top:6px;border-radius:8px;background:#000}
+
+    .composer{display:flex;gap:10px;padding:12px;background:var(--panel);border-top:1px solid #223}
+    textarea{flex:1;resize:vertical;min-height:44px;max-height:40dvh;background:#0f1726;color:var(--text);border:1px solid #2a3b57;border-radius:10px;padding:10px}
+    .send{background:var(--primary);color:#001;border:none;padding:0 16px;border-radius:10px;font-weight:600;cursor:pointer}
+
+    /* Admin */
+    .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;place-items:center}
+    .modal.show{display:grid}
+    .card{width:min(980px,96vw);max-height:90vh;overflow:auto;background:#0f1624;border:1px solid #2a3b57;border-radius:14px;padding:16px}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+    .field{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+    input, .input{background:#0f1726;color:var(--text);border:1px solid #2a3b57;border-radius:8px;padding:8px}
+    .muted{color:var(--muted)}
+    .row{display:flex;gap:8px;align-items:center}
+    .btn{background:#1b273a;border:1px solid #2a3b57;color:#cfe2ff;border-radius:8px;padding:6px 10px;cursor:pointer}
+    .danger{background:#4a1a1a;border-color:#6b1e1e}
+    .sec{border-top:1px dashed #31415e;margin:12px 0;padding-top:12px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div class="roles" id="roles"></div>
+      <div class="grow"></div>
+      <button class="admin-btn" id="openAdmin">Admin</button>
+    </div>
+
+    <div class="main">
+      <div class="msgs" id="msgs"></div>
+      <div class="composer">
+        <textarea id="input" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
+        <button class="send" id="send">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Modal -->
+  <div class="modal" id="adminModal">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3>管理后台</h3>
+        <button class="btn" id="closeAdmin">关闭</button>
+      </div>
+
+      <div class="sec">
+        <div class="field">
+          <label>Admin Token（与服务端 ENV: ADMIN_TOKEN 一致）</label>
+          <input id="adminToken" placeholder="粘贴 ADMIN_TOKEN"/>
+        </div>
+        <div class="muted">后续请求将携带请求头 <code>x-admin-token</code></div>
+      </div>
+
+      <div class="grid">
+        <section>
+          <h4>角色管理</h4>
+          <div class="muted">创建/编辑系统提示词，用户在左上角选择即可使用。</div>
+          <div class="field"><label>名称</label><input id="rName" placeholder="如：写作教练"/></div>
+          <div class="field"><label>头像 URL</label><input id="rAvatar" placeholder="https://...png"/></div>
+          <div class="field"><label>简介（可选）</label><input id="rDesc" placeholder="一句话描述"/></div>
+          <div class="field"><label>系统提示词</label><textarea class="input" id="rPrompt" rows="6" placeholder="你是谁、如何回答、风格偏好等..."></textarea></div>
+          <div class="row">
+            <button class="btn" id="addRole">新增</button>
+            <button class="btn" id="refreshRoles">刷新列表</button>
+          </div>
+          <div class="sec">
+            <div class="muted">现有角色（含 Prompt，仅管理员可见）</div>
+            <div id="roleList" class="muted"></div>
+          </div>
+        </section>
+        <section>
+          <h4>OpenRouter Key 管理</h4>
+          <div class="muted">一次粘贴 1000 个，每行一个。保存在 Vercel KV。</div>
+          <div class="field"><label>批量添加</label><textarea class="input" id="keysText" rows="8" placeholder="每行一个 key"></textarea></div>
+          <div class="row">
+            <button class="btn" id="addKeys">添加</button>
+            <button class="btn" id="getKeys">查看（仅掩码）</button>
+          </div>
+          <div class="field sec"><label>按后缀删除（每行一个后缀，如末 6 位）</label><textarea class="input" id="keysEnds" rows="4" placeholder="xxxxxx"></textarea></div>
+          <div class="row">
+            <button class="btn danger" id="delKeys">删除匹配后缀</button>
+          </div>
+          <div id="keysInfo" class="muted sec"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = s => document.querySelector(s);
+    const msgsEl = $('#msgs');
+    const rolesEl = $('#roles');
+    const inputEl = $('#input');
+    const sendBtn = $('#send');
+
+    let state = {
+      roles: [],
+      currentRoleId: null,
+      history: [],   // { role:'user'|'assistant', content:string }
+      adminToken: localStorage.getItem('adminToken') || ''
+    };
+
+    // ---------- 渲染消息 ----------
+    function esc(s){ return s.replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+    function guessTypeByExt(url){
+      const u = url.split('?')[0].toLowerCase();
+      if (/(\.png|\.jpg|\.jpeg|\.webp|\.gif|\.bmp)$/.test(u)) return 'image';
+      if (/(\.mp4|\.webm|\.ogg|\.mov|\.m4v)$/.test(u)) return 'video';
+      if (/(\.mp3|\.wav|\.m4a|\.flac|\.oga)$/.test(u)) return 'audio';
+      return 'link';
+    }
+
+    async function detectType(url){
+      const ext = guessTypeByExt(url);
+      if (ext !== 'link') return ext;
+      try{
+        const r = await fetch(`/api/head?url=${encodeURIComponent(url)}`);
+        if(!r.ok) return 'link';
+        const { contentType = '' } = await r.json();
+        if (contentType.startsWith('image/')) return 'image';
+        if (contentType.startsWith('video/')) return 'video';
+        if (contentType.startsWith('audio/')) return 'audio';
+        return 'link';
+      }catch{ return 'link'; }
+    }
+
+    function splitByUrls(text){
+      const regex = /(https?:\/\/[^\s)]+)/g;
+      const parts = [];
+      let last = 0; let m;
+      while ((m = regex.exec(text))){
+        if (m.index > last) parts.push({ type:'text', value: text.slice(last, m.index) });
+        parts.push({ type:'url', value: m[1] });
+        last = regex.lastIndex;
+      }
+      if (last < text.length) parts.push({ type:'text', value: text.slice(last) });
+      return parts;
+    }
+
+    async function renderContent(text){
+      const parts = splitByUrls(text);
+      const frag = document.createDocumentFragment();
+      for (const p of parts){
+        if (p.type === 'text') { const span = document.createElement('span'); span.innerHTML = esc(p.value); frag.appendChild(span); continue; }
+        const url = p.value;
+        const kind = await detectType(url);
+        if (kind === 'image') { const img = document.createElement('img'); img.src = url; img.loading='lazy'; img.className='media'; frag.appendChild(img); continue; }
+        if (kind === 'video') { const v = document.createElement('video'); v.src = url; v.controls = true; v.className='media'; frag.appendChild(v); continue; }
+        if (kind === 'audio') { const a = document.createElement('audio'); a.src = url; a.controls = true; a.className='media'; frag.appendChild(a); continue; }
+        const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel='noreferrer'; a.textContent = url; frag.appendChild(a);
+      }
+      return frag;
+    }
+
+    async function addMsg(role, content){
+      const wrap = document.createElement('div');
+      wrap.className = 'bubble ' + (role === 'user' ? 'user' : 'assistant');
+      const media = await renderContent(content);
+      wrap.appendChild(media);
+      msgsEl.appendChild(wrap);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }
+
+    // ---------- 角色 ----------
+    function renderRoles() {
+      rolesEl.innerHTML = '';
+      state.roles.forEach(r => {
+        const el = document.createElement('div');
+        el.className = 'role' + (r.id === state.currentRoleId ? ' active' : '');
+        const avatar = r.avatarUrl || ('https://avatar.vercel.sh/' + encodeURIComponent(r.name || 'role'));
+        el.innerHTML = `<img src="${esc(avatar)}" alt=""> <div>${esc(r.name||'未命名')}</div>`;
+        el.onclick = () => { state.currentRoleId = r.id; renderRoles(); clearChat(); };
+        rolesEl.appendChild(el);
+      });
+      if (!state.currentRoleId && state.roles[0]) state.currentRoleId = state.roles[0].id;
+    }
+
+    function clearChat(){ state.history = []; msgsEl.innerHTML = ''; }
+
+    async function fetchRoles(admin=false){
+      const url = admin ? '/api/roles?includePrompts=1' : '/api/roles';
+      const r = await fetch(url, { headers: admin && state.adminToken ? { 'x-admin-token': state.adminToken } : {} });
+      const data = await r.json();
+      if (admin) return data.roles || [];
+      state.roles = data.roles || [];
+      renderRoles();
+      if (!state.roles.length) addMsg('assistant', '提示：当前没有可用角色，请点击右上角 Admin 先创建一个角色。');
+    }
+
+    // ---------- 发送 ----------
+    async function send(){
+      const text = inputEl.value.trim();
+      if (!text) return;
+      if (!state.currentRoleId) { alert('请先选择一个角色'); return; }
+
+      state.history.push({ role:'user', content:text });
+      await addMsg('user', text);
+      inputEl.value = '';
+
+      const thinking = '（正在思考与调用 Grok 4 Fast...）';
+      await addMsg('assistant', thinking);
+
+      try{
+        const r = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            roleId: state.currentRoleId,
+            history: state.history,
+            siteUrl: location.origin,
+            siteName: document.title
+          })
+        });
+        const data = await r.json();
+        // 移除上一条“思考中”
+        msgsEl.lastChild?.remove();
+
+        if (!r.ok) {
+          const err = data?.error || '服务错误';
+          state.history.push({ role:'assistant', content: '错误：' + err });
+          await addMsg('assistant', '错误：' + err);
+          return;
+        }
+        const reply = data.content || '';
+        state.history.push({ role:'assistant', content: reply });
+        await addMsg('assistant', reply);
+      }catch(e){
+        msgsEl.lastChild?.remove();
+        const t = '网络异常：' + e;
+        state.history.push({ role:'assistant', content: t });
+        await addMsg('assistant', t);
+      }
+    }
+
+    sendBtn.onclick = send;
+    inputEl.addEventListener('keydown', (e)=>{
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+
+    // ---------- Admin 面板 ----------
+    const adminModal = $('#adminModal');
+    $('#openAdmin').onclick = ()=> adminModal.classList.add('show');
+    $('#closeAdmin').onclick = ()=> adminModal.classList.remove('show');
+
+    const adminTokenInput = $('#adminToken');
+    adminTokenInput.value = state.adminToken;
+    adminTokenInput.onchange = ()=> { state.adminToken = adminTokenInput.value.trim(); localStorage.setItem('adminToken', state.adminToken); };
+
+    $('#addRole').onclick = async ()=>{
+      const name = $('#rName').value.trim();
+      const avatarUrl = $('#rAvatar').value.trim();
+      const description = $('#rDesc').value.trim();
+      const systemPrompt = $('#rPrompt').value.trim();
+      if (!state.adminToken) return alert('请先设置 Admin Token');
+      const r = await fetch('/api/roles', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-admin-token': state.adminToken },
+        body: JSON.stringify({ name, avatarUrl, description, systemPrompt })
+      });
+      const d = await r.json();
+      if (!r.ok) return alert('失败：' + (d.error||r.status));
+      alert('已新增角色');
+      $('#rName').value = $('#rAvatar').value = $('#rDesc').value = $('#rPrompt').value = '';
+      await fetchRoles();
+      await renderAdminRoles();
+    };
+
+    $('#refreshRoles').onclick = renderAdminRoles;
+
+    async function renderAdminRoles(){
+      if (!state.adminToken) return alert('请先设置 Admin Token');
+      const roles = await fetchRoles(true);
+      const box = $('#roleList');
+      box.innerHTML = '';
+      roles.forEach(r => {
+        const row = document.createElement('div');
+        row.className = 'sec';
+        row.innerHTML = `
+          <div class="row" style="justify-content:space-between">
+            <div><b>${esc(r.name||'未命名')}</b> <span class="muted">(${r.id})</span><br/><span class="muted">${esc(r.description||'')}</span></div>
+            <div class="row">
+              <button class="btn" data-act="edit" data-id="${r.id}">编辑</button>
+              <button class="btn danger" data-act="del" data-id="${r.id}">删除</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:6px;white-space:pre-wrap">${esc(r.systemPrompt||'')}</div>
+        `;
+        row.onclick = async (e)=>{
+          const act = e.target.getAttribute('data-act');
+          const id = e.target.getAttribute('data-id');
+          if (!act || !id) return;
+          if (act === 'del') {
+            if (!confirm('确定删除？')) return;
+            const r2 = await fetch('/api/roles', { method:'DELETE', headers:{'content-type':'application/json','x-admin-token':state.adminToken}, body: JSON.stringify({ id }) });
+            const d2 = await r2.json();
+            if (!r2.ok) return alert('失败：' + (d2.error||r2.status));
+            alert('已删除');
+            await fetchRoles();
+            await renderAdminRoles();
+          }
+          if (act === 'edit') {
+            const old = roles.find(x=>x.id===id) || {};
+            const name = prompt('名称', old.name||'') ?? old.name;
+            const avatarUrl = prompt('头像 URL', old.avatarUrl||'') ?? old.avatarUrl;
+            const description = prompt('简介', old.description||'') ?? old.description;
+            const systemPrompt = prompt('系统提示词', old.systemPrompt||'') ?? old.systemPrompt;
+            const r2 = await fetch('/api/roles', { method:'PUT', headers:{'content-type':'application/json','x-admin-token':state.adminToken}, body: JSON.stringify({ id, name, avatarUrl, description, systemPrompt }) });
+            const d2 = await r2.json();
+            if (!r2.ok) return alert('失败：' + (d2.error||r2.status));
+            alert('已更新');
+            await fetchRoles();
+            await renderAdminRoles();
+          }
+        };
+        box.appendChild(row);
+      });
+    }
+
+    // Keys 管理
+    $('#addKeys').onclick = async ()=>{
+      if (!state.adminToken) return alert('请先设置 Admin Token');
+      const keysText = $('#keysText').value.trim();
+      if (!keysText) return alert('请粘贴 key');
+      const r = await fetch('/api/keys', { method:'POST', headers:{'content-type':'application/json','x-admin-token':state.adminToken}, body: JSON.stringify({ keysText }) });
+      const d = await r.json();
+      if (!r.ok) return alert('失败：' + (d.error||r.status));
+      $('#keysText').value = '';
+      alert(`已添加，当前总数：${d.count}`);
+    };
+
+    $('#getKeys').onclick = async ()=>{
+      if (!state.adminToken) return alert('请先设置 Admin Token');
+      const r = await fetch('/api/keys', { headers:{'x-admin-token':state.adminToken} });
+      const d = await r.json();
+      if (!r.ok) return alert('失败：' + (d.error||r.status));
+      $('#keysInfo').textContent = `共 ${d.count} 个：\n` + (d.keys||[]).join('\n');
+    };
+
+    $('#delKeys').onclick = async ()=>{
+      if (!state.adminToken) return alert('请先设置 Admin Token');
+      const ends = $('#keysEnds').value.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      if (!ends.length) return alert('请填写要删除的后缀');
+      const r = await fetch('/api/keys', { method:'DELETE', headers:{'content-type':'application/json','x-admin-token':state.adminToken}, body: JSON.stringify({ endsWith: ends }) });
+      const d = await r.json();
+      if (!r.ok) return alert('失败：' + (d.error||r.status));
+      alert(`已删除 ${d.removed} 个，剩余 ${d.count}`);
+      $('#keysEnds').value = '';
+    };
+
+    // 初始化
+    fetchRoles();
+  </script>
+</body>
+</html>
